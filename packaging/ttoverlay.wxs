@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  MSI installer (WiX Toolset 3). Built by packaging/build-installers.ps1:
+    candle -dVersion=1.2.3 -dSourceDir=<folder with ttoverlay.exe and duckdb.dll> -dAssetsDir=assets
+    light -ext WixUIExtension
+  Per-user install (no admin prompt) into %LOCALAPPDATA%\Programs\TTOverlay, with Start menu
+  and desktop shortcuts. Upgrades replace older versions. Recordings and settings live in
+  %LOCALAPPDATA%\TTOverlay and are never touched by install or uninstall.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- UpgradeCode must never change: it is how newer versions find and replace older ones. -->
+  <Product Id="*" Name="TTOverlay" Language="1033" Version="$(var.Version)"
+           Manufacturer="TTOverlay" UpgradeCode="F0DC1D35-6479-4FED-A3F7-4A49CEA3AAC9">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"
+             Description="TTOverlay $(var.Version)" Comments="TikTok Live recorder, statistics and overlay" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of TTOverlay is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.AssetsDir)\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <UIRef Id="WixUI_InstallDir" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.AssetsDir)\..\packaging\license.rtf" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="TTOverlay" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="DesktopFolder" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <!-- Per-user components need a registry key path, and then a fixed GUID: keep these. -->
+      <Component Id="AppExe" Guid="48CC840E-B63E-4424-9489-25569CE15572">
+        <File Id="TtoverlayExe" Source="$(var.SourceDir)\ttoverlay.exe" />
+        <RegistryValue Root="HKCU" Key="Software\TTOverlay" Name="exe" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Id="DuckDb" Guid="5C7C82EA-1B6E-4019-AC82-ED920527B410">
+        <File Id="DuckDbDll" Source="$(var.SourceDir)\duckdb.dll" />
+        <RegistryValue Root="HKCU" Key="Software\TTOverlay" Name="duckdb" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut Id="StartMenuShortcut" Name="TTOverlay" Description="TikTok Live recorder and overlay"
+                  Target="[INSTALLFOLDER]ttoverlay.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        <RegistryValue Root="HKCU" Key="Software\TTOverlay" Name="startmenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="*">
+        <Shortcut Id="DesktopShortcut" Name="TTOverlay" Description="TikTok Live recorder and overlay"
+                  Target="[INSTALLFOLDER]ttoverlay.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        <RegistryValue Root="HKCU" Key="Software\TTOverlay" Name="desktop" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="TTOverlay" Level="1">
+      <ComponentRef Id="AppExe" />
+      <ComponentRef Id="DuckDb" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Product>
+</Wix>

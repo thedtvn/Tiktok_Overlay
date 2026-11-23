@@ -1,0 +1,119 @@
+# Builds and tests on every push and pull request, and packages TTOverlay three ways:
+#   TTOverlay-<version>-portable.zip   unzip and run (ttoverlay.exe + duckdb.dll)
+#   TTOverlay-<version>.msi            Windows Installer
+#   TTOverlay-<version>-setup.exe      setup wizard
+# Every run uploads them as a workflow artifact. Pushing a tag like v0.2.0 also publishes
+# them on a GitHub Release (the tag's version is used for the files and installers).
+name: Build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows:
+    name: Windows build, test and package
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo and build output
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Release and debug (tests) builds share the dependency cache.
+          shared-key: windows
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
+              Select-Object -First 1).Matches[0].Groups[1].Value
+          if ('${{ github.ref_type }}' -eq 'tag') {
+              $version = '${{ github.ref_name }}'.TrimStart('v')
+          } else {
+              # Untagged builds: Cargo.toml's version, plus the run number in the file names.
+              $version = $cargo
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "label=$(if ('${{ github.ref_type }}' -eq 'tag') { $version } else { "$version-build.${{ github.run_number }}" })" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        shell: pwsh
+        run: |
+          cargo test --locked -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+              choco install innosetup --no-progress -y
+          }
+
+      - name: Build release and package
+        shell: pwsh
+        run: ./packaging/build-installers.ps1 -Version '${{ steps.version.outputs.version }}'
+
+      - name: Name files for this build
+        if: github.ref_type != 'tag'
+        shell: pwsh
+        run: |
+          Get-ChildItem target/installers | ForEach-Object {
+              $new = $_.Name -replace [regex]::Escape('${{ steps.version.outputs.version }}'), '${{ steps.version.outputs.label }}'
+              if ($new -ne $_.Name) { Rename-Item $_.FullName $new }
+          }
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem target/installers -File | ForEach-Object {
+              "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content target/installers/SHA256SUMS.txt
+          Get-Content target/installers/SHA256SUMS.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TTOverlay-${{ steps.version.outputs.label }}
+          path: target/installers/*
+          retention-days: 30
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: github.ref_type == 'tag'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

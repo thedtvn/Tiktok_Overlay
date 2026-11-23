@@ -1,0 +1,7 @@
+/target
+/data/
+# Local agent workspace (pasted screenshots, session data)
+/.opencode/
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp/

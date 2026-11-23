@@ -1,0 +1,47 @@
+[package]
+name = "ttoverlay"
+version = "0.1.0"
+edition = "2024"
+description = "TikTok Live recorder, statistics and overlay"
+license = "MIT"
+authors = ["The DT"]
+repository = "https://github.com/thedtvn/Tiktok_Overlay"
+build = "build.rs"
+
+[build-dependencies]
+# Puts the app icon and version info into the .exe (already in the lockfile via GPUI).
+embed-resource = "=3.0.12"
+
+[dependencies]
+gpui-kit = "0.10.0"
+piratetok-live-rs = { git = "https://github.com/PirateTok/live-rs" }
+tokio = { version = "1.54.1", features = ["full"] }
+duckdb = { version = "=1.20001.0", features = ["download-lib"] }
+prost = "0.14"
+uuid = { version = "1", features = ["v4"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Showing stored UTC times in the computer's time zone (already in the tree via GPUI).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+raw-window-handle = "0.6"
+reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.12" }
+# Not used directly. GPUI's line breaking has no Thai/Lao/Khmer/Burmese dictionary, and in debug
+# builds ICU prints "ICU4X data error: No segmentation model for complex script" to the
+# console for every such text. With `logging` it goes through the `log` crate instead, which
+# this app doesn't print. The text still renders; it just can't break mid-word in those scripts.
+icu_provider = { version = "2", default-features = false, features = ["logging"] }
+windows = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader"] }
+
+# Large TikTok event values overflow the Windows stack in unoptimized code.
+# Optimize only the event-handling crates while retaining debug symbols.
+[profile.dev.package.ttoverlay]
+opt-level = 1
+
+[profile.dev.package.piratetok-live-rs]
+opt-level = 1
+
+# Release builds (CI / installers): smaller and faster, no debug info shipped.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
