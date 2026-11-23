@@ -8,7 +8,7 @@ cargo run
 
 The native GPUI Kit window asks for a TikTok username (an optional leading `@` is accepted). Press Connect to save the username and start recording. Stop finishes and saves the recording without claiming that the live itself ended.
 
-The first build downloads the pinned DuckDB native library using the `duckdb` crate's `download-lib` feature. It needs internet access and the Windows Rust/MSVC build prerequisites used by GPUI Kit. This avoids compiling DuckDB's C++ source locally. `cargo run` supplies the downloaded library's runtime search path. If distributing the executable outside Cargo, ship the matching `duckdb.dll` beside it; do not distribute the `.exe` alone.
+DuckDB is compiled from its C++ source (shipped inside the `duckdb` crate, feature `bundled`) and linked into `ttoverlay.exe`, so the app is a single file with no `duckdb.dll`. The first build therefore takes much longer than later ones; it needs the Windows Rust/MSVC build prerequisites used by GPUI Kit, but no download of DuckDB itself.
 
 To build a distributable folder containing both the executable and DuckDB DLL:
 

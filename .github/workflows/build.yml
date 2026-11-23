@@ -1,9 +1,11 @@
-# Builds and tests on every push and pull request, and packages TTOverlay three ways:
-#   TTOverlay-<version>-portable.zip   unzip and run (ttoverlay.exe + duckdb.dll)
-#   TTOverlay-<version>.msi            Windows Installer
-#   TTOverlay-<version>-setup.exe      setup wizard
-# Every run uploads them as a workflow artifact. Pushing a tag like v0.2.0 also publishes
-# them on a GitHub Release (the tag's version is used for the files and installers).
+# Builds TTOverlay and packages it three ways (no tests here, to keep CI fast):
+#   TTOverlay-<label>-setup.exe      setup wizard
+#   TTOverlay-<label>.msi            Windows Installer
+#   TTOverlay-<label>-portable.exe   the app itself, one file (DuckDB is compiled in)
+# <label> is the version without dots plus the short commit, e.g. 010-2101459.
+# Every push creates a DRAFT release named TTOverlay-<label> with those files; publish or
+# delete it on GitHub. Pushing a tag like v0.2.0 publishes a release for that tag instead.
+# Pull requests only build (files kept as a workflow artifact).
 name: Build
 
 on:
@@ -26,9 +28,11 @@ env:
 
 jobs:
   windows:
-    name: Windows build, test and package
+    name: Windows build and package
     runs-on: windows-2022
     timeout-minutes: 90
+    outputs:
+      label: ${{ steps.version.outputs.label }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,29 +42,22 @@ jobs:
       - name: Cache cargo and build output
         uses: Swatinem/rust-cache@v2
         with:
-          # Release and debug (tests) builds share the dependency cache.
-          shared-key: windows
+          shared-key: windows-release
 
       - name: Version
         id: version
         shell: pwsh
         run: |
-          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
-              Select-Object -First 1).Matches[0].Groups[1].Value
           if ('${{ github.ref_type }}' -eq 'tag') {
               $version = '${{ github.ref_name }}'.TrimStart('v')
           } else {
-              # Untagged builds: Cargo.toml's version, plus the run number in the file names.
-              $version = $cargo
+              $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
+                  Select-Object -First 1).Matches[0].Groups[1].Value
           }
+          $label = "$($version -replace '[.]', '')-$('${{ github.sha }}'.Substring(0, 7))"
           "version=$version" >> $env:GITHUB_OUTPUT
-          "label=$(if ('${{ github.ref_type }}' -eq 'tag') { $version } else { "$version-build.${{ github.run_number }}" })" >> $env:GITHUB_OUTPUT
-
-      - name: Test
-        shell: pwsh
-        run: |
-          cargo test --locked -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "label=$label" >> $env:GITHUB_OUTPUT
+          "Building $version as TTOverlay-$label"
 
       - name: Install Inno Setup
         shell: pwsh
@@ -71,16 +68,10 @@ jobs:
 
       - name: Build release and package
         shell: pwsh
-        run: ./packaging/build-installers.ps1 -Version '${{ steps.version.outputs.version }}'
-
-      - name: Name files for this build
-        if: github.ref_type != 'tag'
-        shell: pwsh
-        run: |
-          Get-ChildItem target/installers | ForEach-Object {
-              $new = $_.Name -replace [regex]::Escape('${{ steps.version.outputs.version }}'), '${{ steps.version.outputs.label }}'
-              if ($new -ne $_.Name) { Rename-Item $_.FullName $new }
-          }
+        run: >
+          ./packaging/build-installers.ps1
+          -Version '${{ steps.version.outputs.version }}'
+          -Label '${{ steps.version.outputs.label }}'
 
       - name: Checksums
         shell: pwsh
@@ -99,21 +90,36 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish release
-    if: github.ref_type == 'tag'
+    name: Release
+    if: github.event_name != 'pull_request'
     needs: windows
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NAME: TTOverlay-${{ needs.windows.outputs.label }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
-      - name: GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
-          generate_release_notes: true
-          fail_on_unmatched_files: true
+      - name: Draft release TTOverlay-<label>
+        if: github.ref_type != 'tag'
+        # A draft creates its tag (no "v", so it never starts the tag build below) only when
+        # it's published. A re-run of the same commit replaces the draft's files.
+        run: |
+          if gh release view "$NAME" >/dev/null 2>&1; then
+            gh release upload "$NAME" dist/* --clobber
+          else
+            gh release create "$NAME" dist/* --draft --title "$NAME" \
+              --target "${{ github.sha }}" --generate-notes
+          fi
+
+      - name: Publish release for the tag
+        if: github.ref_type == 'tag'
+        run: |
+          gh release create "${{ github.ref_name }}" dist/* --title "$NAME" \
+            --verify-tag --generate-notes

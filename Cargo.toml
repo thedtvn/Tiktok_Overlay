@@ -16,7 +16,10 @@ embed-resource = "=3.0.12"
 gpui-kit = "0.10.0"
 piratetok-live-rs = { git = "https://github.com/PirateTok/live-rs" }
 tokio = { version = "1.54.1", features = ["full"] }
-duckdb = { version = "=1.20001.0", features = ["download-lib"] }
+# `bundled`: DuckDB is compiled from its source (shipped in the crate) and linked into
+# ttoverlay.exe, so the app is a single file with no duckdb.dll. The first build takes much
+# longer (DuckDB is large C++); after that it is cached.
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled"] }
 prost = "0.14"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }

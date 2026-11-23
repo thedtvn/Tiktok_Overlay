@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   MSI installer (WiX Toolset 3). Built by packaging/build-installers.ps1:
-    candle -dVersion=1.2.3 -dSourceDir=<folder with ttoverlay.exe and duckdb.dll> -dAssetsDir=assets
+    candle -dVersion=1.2.3 -dSourceDir=<folder with ttoverlay.exe> -dAssetsDir=assets
     light -ext WixUIExtension
   Per-user install (no admin prompt) into %LOCALAPPDATA%\Programs\TTOverlay, with Start menu
   and desktop shortcuts. Upgrades replace older versions. Recordings and settings live in
@@ -42,10 +42,9 @@
         <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
       </Component>
-      <Component Id="DuckDb" Guid="5C7C82EA-1B6E-4019-AC82-ED920527B410">
-        <File Id="DuckDbDll" Source="$(var.SourceDir)\duckdb.dll" />
-        <RegistryValue Root="HKCU" Key="Software\TTOverlay" Name="duckdb" Type="integer" Value="1" KeyPath="yes" />
-      </Component>
+      <!-- DuckDB is compiled into ttoverlay.exe. An older install's duckdb.dll belonged to a
+           component that a major upgrade removes along with the rest of the old version. -->
+
     </DirectoryRef>
 
     <DirectoryRef Id="ProgramMenuFolder">
@@ -66,7 +65,6 @@
 
     <Feature Id="Main" Title="TTOverlay" Level="1">
       <ComponentRef Id="AppExe" />
-      <ComponentRef Id="DuckDb" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
     </Feature>

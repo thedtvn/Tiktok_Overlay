@@ -1,10 +1,13 @@
 ; Setup .exe (Inno Setup 6). Built by packaging/build-installers.ps1:
-;   ISCC /DAppVersion=1.2.3 /DSourceDir=<folder with ttoverlay.exe and duckdb.dll> /DOutputDir=<dir> ttoverlay.iss
+;   ISCC /DAppVersion=1.2.3 /DFileLabel=123-abc1234 /DSourceDir=<folder with ttoverlay.exe> /DOutputDir=<dir> ttoverlay.iss
 ; Per-user install by default (no admin prompt); the user can choose all users instead.
 ; Recordings and settings live in %LOCALAPPDATA%\TTOverlay and are kept on uninstall.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
+#endif
+#ifndef FileLabel
+  #define FileLabel AppVersion
 #endif
 #ifndef SourceDir
   #define SourceDir "..\target\package\TTOverlay"
@@ -28,7 +31,7 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
-OutputBaseFilename=TTOverlay-{#AppVersion}-setup
+OutputBaseFilename=TTOverlay-{#FileLabel}-setup
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\ttoverlay.exe
 Compression=lzma2/ultra64
@@ -45,7 +48,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceDir}\ttoverlay.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\duckdb.dll"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+; Older versions shipped DuckDB as a separate DLL; it's now inside ttoverlay.exe.
+Type: files; Name: "{app}\duckdb.dll"
 
 [Icons]
 Name: "{autoprograms}\TTOverlay"; Filename: "{app}\ttoverlay.exe"

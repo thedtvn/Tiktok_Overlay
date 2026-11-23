@@ -10,20 +10,20 @@ Everything stays on your computer in `%LOCALAPPDATA%\TTOverlay` (one small DuckD
 
 ## Download
 
-Builds are attached to each [GitHub Actions run](../../actions) and to [Releases](../../releases):
+Every push makes a draft release `TTOverlay-<version>-<commit>` (e.g. `TTOverlay-010-2101459`) under [Releases](../../releases), with:
 
-- `TTOverlay-<version>-setup.exe`: setup wizard
-- `TTOverlay-<version>.msi`: Windows Installer
-- `TTOverlay-<version>-portable.zip`: unzip and run
+- `TTOverlay-…-setup.exe`: setup wizard
+- `TTOverlay-….msi`: Windows Installer
+- `TTOverlay-…-portable.exe`: the app itself, no install (one file)
 
 ## Build
 
 ```powershell
 cargo run                                   # run from source
 cargo test --locked -- --test-threads=1     # tests
-.\packaging\build-installers.ps1            # release + zip, .msi (WiX 3), setup .exe (Inno Setup 6)
+.\packaging\build-installers.ps1            # release + portable .exe, .msi (WiX 3), setup .exe (Inno Setup 6)
 ```
 
-Every push builds and tests on GitHub Actions; pushing a tag like `v0.2.0` publishes a release.
+DuckDB is compiled into the app, so the first build takes a while. GitHub Actions only builds (tests run locally); pushing a tag like `v0.2.0` publishes a release for it.
 
 See [docs/Recorder.md](docs/Recorder.md) for the storage layout, queries and recording behaviour.

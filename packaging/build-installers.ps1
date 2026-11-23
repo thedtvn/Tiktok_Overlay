@@ -1,16 +1,19 @@
 <#
 .SYNOPSIS
   Builds the release and packages it three ways into target\installers:
-    TTOverlay-<version>-portable.zip   ttoverlay.exe + duckdb.dll, unzip and run
-    TTOverlay-<version>.msi            Windows Installer (WiX 3), per-user
-    TTOverlay-<version>-setup.exe      setup wizard (Inno Setup 6), per-user by default
+    TTOverlay-<label>-portable.exe   the app itself (one file, no install), run from anywhere
+    TTOverlay-<label>.msi            Windows Installer (WiX 3), per-user
+    TTOverlay-<label>-setup.exe      setup wizard (Inno Setup 6), per-user by default
 .PARAMETER Version
-  Version for file names and installers (default: Cargo.toml's). MSI needs N.N.N.
+  The app version the installers record, N.N.N (default: Cargo.toml's).
+.PARAMETER Label
+  What the files are called after "TTOverlay-" (default: the version), e.g. 010-2101459.
 .PARAMETER SkipBuild
   Package an existing target\release build.
 #>
 param(
     [string]$Version = '',
+    [string]$Label = '',
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -24,7 +27,9 @@ try {
     # MSI versions are three numbers (major < 256, minor < 256, build < 65536).
     $msiVersion = ($Version -replace '[-+].*$', '')
     if ($msiVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Version '$Version' is not N.N.N" }
-    Write-Host "Packaging TTOverlay $Version"
+    if (-not $Label) { $Label = $Version }
+    if ($Label -notmatch '^[A-Za-z0-9._-]+$') { throw "Label '$Label' has characters a file name can't use" }
+    Write-Host "Packaging TTOverlay $Version as $Label"
 
     if (-not $SkipBuild) {
         # cargo writes progress to stderr; Windows PowerShell 5 would treat that as an error
@@ -36,16 +41,11 @@ try {
         if ($code -ne 0) { throw "Release build failed ($code)" }
     }
 
-    # The app and the DuckDB runtime it was built against.
+    # The app (DuckDB is compiled into it: there is no duckdb.dll).
     $stage = Join-Path $root 'target\package\TTOverlay'
     Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     Copy-Item 'target\release\ttoverlay.exe' $stage
-    $dll = Get-ChildItem 'target\release\build\libduckdb-sys-*\out\duckdb.dll' -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $dll) { $dll = Get-ChildItem 'target\duckdb-download\*\*\duckdb.dll' | Select-Object -First 1 }
-    if (-not $dll) { throw 'duckdb.dll from the build was not found' }
-    Copy-Item $dll.FullName (Join-Path $stage 'duckdb.dll')
     Copy-Item 'README.md' $stage
     Copy-Item 'assets\tiktok-emojis\LICENSE' (Join-Path $stage 'THIRD-PARTY-EMOJI-LICENSE.txt')
 
@@ -53,10 +53,10 @@ try {
     Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Path $out -Force | Out-Null
 
-    # 1. Portable zip.
-    $zip = Join-Path $out "TTOverlay-$Version-portable.zip"
-    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
-    Write-Host "  $zip"
+    # 1. Portable: the single exe, ready to run from anywhere.
+    $portable = Join-Path $out "TTOverlay-$Label-portable.exe"
+    Copy-Item (Join-Path $stage 'ttoverlay.exe') $portable
+    Write-Host "  $portable"
 
     # 2. MSI (WiX 3: candle + light).
     $wixBin = $env:WIX
@@ -73,9 +73,10 @@ try {
             "-dAssetsDir=$root\assets" -out $obj 'packaging\ttoverlay.wxs' 2>&1 | ForEach-Object { "$_" } | Write-Host
         $code = $LASTEXITCODE
         if ($code -ne 0) { throw "candle failed ($code)" }
-        $msi = Join-Path $out "TTOverlay-$Version.msi"
+        $msi = Join-Path $out "TTOverlay-$Label.msi"
         # ICE validation needs a Windows Installer service the CI image may not allow; skip it.
-        & (Join-Path $wixBin 'light.exe') -nologo -sval -ext WixUIExtension -cultures:en-us -out $msi $obj 2>&1 |
+        # -spdb: no .wixpdb debug file next to the .msi (it would be uploaded with the release).
+        & (Join-Path $wixBin 'light.exe') -nologo -sval -spdb -ext WixUIExtension -cultures:en-us -out $msi $obj 2>&1 |
             ForEach-Object { "$_" } | Write-Host
         $code = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
@@ -93,12 +94,12 @@ try {
     }
     if ($iscc) {
         $ErrorActionPreference = 'Continue'
-        & $iscc /Q "/DAppVersion=$Version" "/DSourceDir=$stage" "/DOutputDir=$out" 'packaging\ttoverlay.iss' 2>&1 |
-            ForEach-Object { "$_" } | Write-Host
+        & $iscc /Q "/DAppVersion=$msiVersion" "/DFileLabel=$Label" "/DSourceDir=$stage" "/DOutputDir=$out" `
+            'packaging\ttoverlay.iss' 2>&1 | ForEach-Object { "$_" } | Write-Host
         $code = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
         if ($code -ne 0) { throw "Inno Setup failed ($code)" }
-        Write-Host "  $(Join-Path $out "TTOverlay-$Version-setup.exe")"
+        Write-Host "  $(Join-Path $out "TTOverlay-$Label-setup.exe")"
     } else {
         Write-Warning 'Inno Setup 6 not found: skipping the setup .exe (choco install innosetup).'
     }
