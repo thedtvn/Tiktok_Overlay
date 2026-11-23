@@ -403,37 +403,63 @@ pub struct Settings {
     root: PathBuf,
 }
 
+/// A session file found in the `sessions` folder, read from its own `session` table. The
+/// folder is the list: copying a file in adds a session, deleting one removes it.
+#[derive(Clone, Debug)]
+pub struct SessionFile {
+    pub session_id: String,
+    pub username: String,
+    pub room_id: String,
+    pub path: PathBuf,
+    /// `started_at` as Unix ms, for newest-first ordering.
+    pub started_ms: i64,
+}
+
+/// Reads one session file's identity. Opened read-only, so a file another program (or a
+/// crashed run) still holds is listed where possible and never modified by listing.
+fn read_session_file(path: &Path) -> StoreResult<SessionFile> {
+    let config = duckdb::Config::default()
+        .access_mode(duckdb::AccessMode::ReadOnly)
+        .map_err(|e| e.to_string())?;
+    let conn = Connection::open_with_flags(path, config).map_err(|e| e.to_string())?;
+    let (session_id, username, room_id, started_ms): (String, String, String, i64) = conn
+        .query_row(
+            "SELECT session_id, username, room_id, epoch_ms(started_at) FROM session LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(|e| format!("Not a TTOverlay session file: {e}"))?;
+    Ok(SessionFile {
+        session_id,
+        username,
+        room_id,
+        path: path.to_owned(),
+        started_ms,
+    })
+}
+
+/// Whether a file name could be one of our session files (not a temp/backup the app makes
+/// while converting, deleting or importing; those start with a dot).
+fn is_session_file_name(name: &str) -> bool {
+    name.ends_with(".duckdb") && !name.starts_with('.')
+}
+
 impl Settings {
     pub fn open(root: &Path) -> StoreResult<Self> {
         std::fs::create_dir_all(root.join("sessions")).map_err(|e| e.to_string())?;
         let conn = Connection::open(root.join("settings.duckdb")).map_err(|e| e.to_string())?;
         conn.execute_batch("SET TimeZone = 'UTC'")
             .map_err(|e| e.to_string())?;
+        // Settings hold only app preferences and saved usernames. Sessions are not indexed here:
+        // the `sessions` folder is the list (older versions kept a `recordings` table; it's
+        // simply no longer read).
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS config (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
              CREATE TABLE IF NOT EXISTS usernames (
                  username VARCHAR PRIMARY KEY, last_used_at TIMESTAMP NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS recordings (
-                 room_id VARCHAR NOT NULL, username VARCHAR NOT NULL,
-                 session_id VARCHAR PRIMARY KEY, database_file VARCHAR NOT NULL,
-                 created_at TIMESTAMP NOT NULL
              );",
         )
         .map_err(|e| e.to_string())?;
-        let room_primary_key: bool = conn.query_row(
-            "SELECT count(*) > 0 FROM duckdb_constraints() WHERE table_name = 'recordings' AND constraint_type = 'PRIMARY KEY' AND contains(constraint_column_names, 'room_id')",
-            [], |r| r.get(0),
-        ).map_err(|e| e.to_string())?;
-        if room_primary_key {
-            conn.execute_batch("BEGIN TRANSACTION;
-                CREATE TABLE recordings_new (room_id VARCHAR NOT NULL, username VARCHAR NOT NULL,
-                    session_id VARCHAR PRIMARY KEY, database_file VARCHAR NOT NULL, created_at TIMESTAMP NOT NULL);
-                INSERT INTO recordings_new SELECT * FROM recordings;
-                DROP TABLE recordings;
-                ALTER TABLE recordings_new RENAME TO recordings;
-                COMMIT;").map_err(|e| e.to_string())?;
-        }
         Ok(Self {
             conn,
             root: root.to_owned(),
@@ -442,10 +468,6 @@ impl Settings {
 
     pub fn connection(&self) -> &Connection {
         &self.conn
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     pub fn last_username(&self) -> StoreResult<String> {
@@ -475,47 +497,172 @@ impl Settings {
         tx.commit().map_err(|e| e.to_string())
     }
 
-    fn indexed_session(&self, session_id: &str) -> StoreResult<(String, String, PathBuf)> {
-        let (username, room_id, filename): (String, String, String) = self
-            .conn
-            .query_row(
-                "SELECT username, room_id, database_file FROM recordings WHERE session_id = ?",
-                params![session_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "Session no longer exists. Refresh the list.".to_string())?;
-        let name = Path::new(&filename);
-        if name.components().count() != 1
-            || name.extension().and_then(|s| s.to_str()) != Some("duckdb")
-        {
-            return Err("Invalid session database path in settings.".into());
-        }
-        let path = self.root.join("sessions").join(filename);
-        if !path.is_file() {
-            return Err("Session database file is missing.".into());
-        }
-        Ok((username, room_id, path))
+    fn sessions_dir(&self) -> PathBuf {
+        self.root.join("sessions")
     }
 
-    /// Every indexed session file that exists on disk.
+    /// Every `.duckdb` file directly in the sessions folder, whether or not it reads.
     pub fn session_files(&self) -> StoreResult<Vec<PathBuf>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT database_file FROM recordings")
-            .map_err(|e| e.to_string())?;
-        let names: Vec<String> = stmt
-            .query_map([], |r| r.get(0))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        Ok(names
+        let entries = match std::fs::read_dir(self.sessions_dir()) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+            .filter(|e| is_session_file_name(&e.file_name().to_string_lossy()))
+            .map(|e| e.path())
+            .collect();
+        files.sort();
+        Ok(files)
+    }
+
+    /// The sessions in the folder, newest first. A file that can't be read (not a session
+    /// file, or held open by another program) is skipped, except `open_path`: the file the
+    /// recorder has open is read through `open_conn` instead.
+    pub fn list_sessions(
+        &self,
+        open: Option<(&Path, &Connection)>,
+    ) -> StoreResult<Vec<SessionFile>> {
+        let mut sessions: Vec<SessionFile> = Vec::new();
+        for path in self.session_files()? {
+            let found = match open {
+                Some((open_path, conn)) if open_path == path.as_path() => conn
+                    .query_row(
+                        "SELECT session_id, username, room_id, epoch_ms(started_at) FROM session LIMIT 1",
+                        [],
+                        |r| {
+                            Ok(SessionFile {
+                                session_id: r.get(0)?,
+                                username: r.get(1)?,
+                                room_id: r.get(2)?,
+                                path: path.clone(),
+                                started_ms: r.get(3)?,
+                            })
+                        },
+                    )
+                    .map_err(|e| e.to_string()),
+                _ => read_session_file(&path),
+            };
+            if let Ok(session) = found {
+                // Two files with one session id (a copy imported twice): keep the first.
+                if !sessions.iter().any(|s| s.session_id == session.session_id) {
+                    sessions.push(session);
+                }
+            }
+        }
+        sessions.sort_by(|a, b| {
+            b.started_ms
+                .cmp(&a.started_ms)
+                .then_with(|| b.session_id.cmp(&a.session_id))
+        });
+        Ok(sessions)
+    }
+
+    /// The session with this id, found by reading the folder.
+    fn indexed_session(&self, session_id: &str) -> StoreResult<(String, String, PathBuf)> {
+        self.find_session(session_id, None)
+            .map(|s| (s.username, s.room_id, s.path))
+    }
+
+    fn find_session(
+        &self,
+        session_id: &str,
+        open: Option<(&Path, &Connection)>,
+    ) -> StoreResult<SessionFile> {
+        self.list_sessions(open)?
             .into_iter()
-            .filter(|n| Path::new(n).components().count() == 1 && n.ends_with(".duckdb"))
-            .map(|n| self.root.join("sessions").join(n))
-            .filter(|p| p.is_file())
-            .collect())
+            .find(|s| s.session_id == session_id)
+            .ok_or_else(|| "Session no longer exists. Refresh the list.".to_string())
+    }
+
+    /// Copies a session file from anywhere into the sessions folder so it shows in the list.
+    /// The source is never changed. It must be a TTOverlay session file; one whose session is
+    /// already in the list is refused. Returns the new session's id.
+    pub fn import_session(&self, source: &Path) -> StoreResult<String> {
+        if !source.is_file() {
+            return Err("That file doesn't exist.".into());
+        }
+        let dir = self.sessions_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        // Read it from a private copy: the original may be open elsewhere or have a .wal next
+        // to it that holds its last writes (read-only can't replay that, a copy with it can).
+        let stem = source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("session")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            .collect::<String>();
+        let tmp = dir.join(format!(".import-{}-{stem}.duckdb", Uuid::new_v4()));
+        let tmp_wal = PathBuf::from(format!("{}.wal", tmp.display()));
+        let cleanup = || {
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(&tmp_wal);
+        };
+        std::fs::copy(source, &tmp).map_err(|e| format!("Cannot read that file: {e}"))?;
+        let source_wal = PathBuf::from(format!("{}.wal", source.display()));
+        if source_wal.is_file() {
+            if let Err(e) = std::fs::copy(&source_wal, &tmp_wal) {
+                cleanup();
+                return Err(format!("Cannot read that file's write log: {e}"));
+            }
+        }
+        let checked: StoreResult<SessionFile> = (|| {
+            {
+                // Replays the log, brings older layouts up to date and checks it's a session.
+                let conn = open_session_db(&tmp)?;
+                prepare_analytics(&conn)?;
+                conn.execute_batch("CHECKPOINT")
+                    .map_err(|e| e.to_string())?;
+            }
+            let _ = std::fs::remove_file(&tmp_wal);
+            read_session_file(&tmp)
+        })();
+        let session = match checked {
+            Ok(session) => session,
+            Err(e) => {
+                cleanup();
+                return Err(if e.starts_with("Not a TTOverlay") {
+                    "That isn't a TTOverlay session file.".into()
+                } else {
+                    format!("Cannot open that file as a session: {e}")
+                });
+            }
+        };
+        if self
+            .list_sessions(None)?
+            .iter()
+            .any(|s| s.session_id == session.session_id)
+        {
+            cleanup();
+            return Err("That session is already in the list.".into());
+        }
+        let safe_user: String = session
+            .username
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+            .collect();
+        let target = dir.join(format!(
+            "{}_{}_{}.duckdb",
+            if safe_user.is_empty() {
+                "session"
+            } else {
+                &safe_user
+            },
+            session.started_ms,
+            session.session_id
+        ));
+        if target.exists() {
+            cleanup();
+            return Err("That session is already in the list.".into());
+        }
+        if let Err(e) = rename_retry(&tmp, &target) {
+            cleanup();
+            return Err(format!("Cannot add the file: {e}"));
+        }
+        Ok(session.session_id)
     }
 
     /// Compacts one session file when it still uses the old, mostly empty layout (or always,
@@ -587,36 +734,22 @@ impl Settings {
         db.execute_batch("CHECKPOINT").map_err(|e| e.to_string())
     }
 
-    /// Delete only an indexed recording; the caller supplies the writer's active path.
+    /// Deletes a session's file (and its write log). The caller supplies the recorder's open
+    /// file, which can't be deleted. Only files directly in the sessions folder are touched.
     pub fn delete_session(
         &mut self,
         session_id: &str,
         active_path: Option<&Path>,
     ) -> StoreResult<()> {
-        let filename: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT database_file FROM recordings WHERE session_id = ?",
-                params![session_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let filename =
-            filename.ok_or_else(|| "Session no longer exists. Refresh the list.".to_string())?;
-        let name = Path::new(&filename);
-        if name.components().count() != 1
-            || name.file_name().and_then(|s| s.to_str()) != Some(filename.as_str())
-            || name.extension().and_then(|s| s.to_str()) != Some("duckdb")
-        {
-            return Err("Refusing to delete an invalid session database path.".into());
+        let path = self.indexed_session(session_id)?.2;
+        if path.parent() != Some(self.sessions_dir().as_path()) {
+            return Err("Refusing to delete a file outside the sessions folder.".into());
         }
-        let path = self.root.join("sessions").join(&filename);
         if active_path == Some(path.as_path()) {
             return Err("Stop this recording before deleting its session.".into());
         }
-        // Stage by rename, so a locked file or failed index transaction does not
-        // silently remove a list entry. Restore staged files if the transaction fails.
+        // Stage by rename, so a locked file isn't half deleted: if either rename fails, both
+        // are put back.
         let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
         let stage_result: StoreResult<()> = (|| {
             for source in [
@@ -643,13 +776,7 @@ impl Settings {
                 })?;
                 staged.push((source, destination));
             }
-            let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-            tx.execute(
-                "DELETE FROM recordings WHERE session_id = ?",
-                params![session_id],
-            )
-            .map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())
+            Ok(())
         })();
         if let Err(error) = stage_result {
             let mut restore_errors = Vec::new();
@@ -678,51 +805,42 @@ impl Settings {
         Ok(())
     }
 
-    /// Resume unfinished room recordings, but never reopen an explicitly ended session.
+    /// Opens the session to record this room into: the newest session of the same room if it
+    /// was never finished (a reconnect or a crash), otherwise a new file. An explicitly ended
+    /// session is never reopened here.
     pub fn session(&mut self, username: &str, room_id: &str) -> StoreResult<SessionStore> {
-        let existing: Option<(String, String)> = self
-            .conn
-            .query_row(
-                "SELECT session_id, database_file FROM recordings WHERE room_id = ? ORDER BY created_at DESC, session_id DESC LIMIT 1",
-                params![room_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let existing = if let Some((id, filename)) = existing {
-            let path = self.root.join("sessions").join(&filename);
-            if path.is_file() {
-                let db = open_session_db(&path)?;
-                let finished: bool = db
-                    .query_row(
-                        "SELECT finished_at IS NOT NULL FROM session LIMIT 1",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .map_err(|e| e.to_string())?;
-                if finished { None } else { Some((id, filename)) }
-            } else {
-                None
+        let mut unfinished = None;
+        if let Some(newest) = self
+            .list_sessions(None)?
+            .into_iter()
+            .find(|s| s.room_id == room_id)
+        {
+            let db = open_session_db(&newest.path)?;
+            let finished: bool = db
+                .query_row(
+                    "SELECT finished_at IS NOT NULL FROM session LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            drop(db);
+            if !finished {
+                unfinished = Some((newest.session_id, newest.path));
             }
-        } else {
-            None
-        };
-        let (session_id, filename) = existing.unwrap_or_else(|| {
+        }
+        let (session_id, path) = unfinished.unwrap_or_else(|| {
             let id = Uuid::new_v4().to_string();
-            (id.clone(), format!("{username}_{}_{id}.duckdb", now_ms()))
+            let path = self
+                .sessions_dir()
+                .join(format!("{username}_{}_{id}.duckdb", now_ms()));
+            (id, path)
         });
-        let path = self.root.join("sessions").join(&filename);
         // Continuing an unfinished older-layout file: convert it before writing to it.
         if path.is_file() && !is_compact(&path)? {
             compact_session_file(&path)
                 .map_err(|e| format!("Cannot update this session's file to continue it: {e}"))?;
         }
-        let store = SessionStore::open(&path, &session_id, username, room_id)?;
-        self.conn.execute(
-            "INSERT INTO recordings VALUES (?, ?, ?, ?, current_timestamp) ON CONFLICT DO NOTHING",
-            params![room_id, username, session_id, filename],
-        ).map_err(|e| e.to_string())?;
-        Ok(store)
+        SessionStore::open(&path, &session_id, username, room_id)
     }
 }
 
@@ -1510,8 +1628,7 @@ mod tests {
         assert_eq!(name, "u7");
         // The analytics still work on it.
         let data = crate::dashboard::query(
-            settings.connection(),
-            &root,
+            &settings,
             None,
             crate::dashboard::DashboardRequest {
                 contributors: true,
@@ -1781,10 +1898,7 @@ mod tests {
             db.append(&[record("chat:before", "chat")]).unwrap();
             let path = db.path.clone();
             drop(db);
-            let id: String = settings
-                .connection()
-                .query_row("SELECT session_id FROM recordings", [], |r| r.get(0))
-                .unwrap();
+            let id = settings.list_sessions(None).unwrap()[0].session_id.clone();
             let mut resumed = settings.resume_session(&id).unwrap();
             assert_eq!(resumed.path, path);
             resumed.append(&[record("chat:after", "chat")]).unwrap();
@@ -1839,14 +1953,13 @@ mod tests {
             settings.save_username("host").unwrap();
             let selected = settings.session("host", "room-a").unwrap();
             let path = selected.path.clone();
-            let id: String = settings
-                .connection()
-                .query_row(
-                    "SELECT session_id FROM recordings WHERE room_id = 'room-a'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
+            let id = settings
+                .list_sessions(Some((&path, selected.connection())))
+                .unwrap()
+                .into_iter()
+                .find(|s| s.room_id == "room-a")
+                .unwrap()
+                .session_id;
             assert!(settings.delete_session(&id, Some(&path)).is_err());
             assert!(path.exists());
             selected.finish("stopped").unwrap();
@@ -1867,45 +1980,107 @@ mod tests {
             assert!(other_path.exists());
             assert_eq!(settings.last_username().unwrap(), "host");
             assert!(settings.delete_session(&id, None).is_err());
-            let count: i64 = settings
-                .connection()
-                .query_row("SELECT count(*) FROM recordings", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(count, 1);
-            settings.connection().execute("INSERT INTO recordings VALUES ('bad','host','bad-id','../settings.duckdb',current_timestamp)", []).unwrap();
-            assert!(settings.delete_session("bad-id", None).is_err());
+            assert_eq!(settings.list_sessions(None).unwrap().len(), 1);
+            assert!(settings.delete_session("no-such-id", None).is_err());
             assert!(root.join("settings.duckdb").exists());
-            // A missing recording file may still be removed from the stale index.
-            settings.connection().execute("INSERT INTO recordings VALUES ('missing','host','missing-id','missing.duckdb',current_timestamp)", []).unwrap();
-            settings.delete_session("missing-id", None).unwrap();
         }
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn migrates_room_keyed_settings_to_multiple_sessions_per_room() {
+    fn the_session_list_is_the_folder() {
         let root = temporary_root();
-        std::fs::create_dir_all(&root).unwrap();
         {
-            let conn = Connection::open(root.join("settings.duckdb")).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE recordings (
-                room_id VARCHAR PRIMARY KEY, username VARCHAR NOT NULL, session_id VARCHAR NOT NULL,
-                database_file VARCHAR NOT NULL, created_at TIMESTAMP NOT NULL
+            let mut settings = Settings::open(&root).unwrap();
+            assert!(settings.list_sessions(None).unwrap().is_empty());
+            let first = settings.session("alice", "room-1").unwrap();
+            first.finish("stopped").unwrap();
+            drop(first);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let second = settings.session("bob", "room-2").unwrap();
+            second.finish("stopped").unwrap();
+            drop(second);
+            // Newest first, read from each file.
+            let list = settings.list_sessions(None).unwrap();
+            let users: Vec<_> = list.iter().map(|s| s.username.as_str()).collect();
+            assert_eq!(users, ["bob", "alice"]);
+            // A file dropped into the folder appears; one taken out disappears; anything that
+            // isn't a session file (or is one of our own temp files) is ignored.
+            let sessions = root.join("sessions");
+            std::fs::copy(&list[1].path, sessions.join("copied.duckdb")).unwrap();
+            std::fs::write(sessions.join("notes.duckdb"), b"not a database").unwrap();
+            std::fs::write(sessions.join(".import-x.duckdb"), b"temp").unwrap();
+            assert_eq!(
+                settings.list_sessions(None).unwrap().len(),
+                2,
+                "the copy has the same session id: listed once"
             );
-            INSERT INTO recordings VALUES ('room','host','old-id','old.duckdb',current_timestamp);",
-            )
-            .unwrap();
+            std::fs::remove_file(&list[0].path).unwrap();
+            let users: Vec<_> = settings
+                .list_sessions(None)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.username)
+                .collect();
+            assert_eq!(users, ["alice"]);
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn importing_copies_a_session_file_into_the_list() {
+        let source_root = temporary_root();
+        let root = temporary_root();
         {
+            // A session recorded elsewhere (another install / computer).
+            let mut other = Settings::open(&source_root).unwrap();
+            let mut db = other.session("guest", "room-x").unwrap();
+            db.append(&[record("chat:1", "chat")]).unwrap();
+            db.finish("stopped").unwrap();
+            let source = db.path.clone();
+            drop(db);
+            drop(other);
             let settings = Settings::open(&root).unwrap();
-            settings.connection().execute("INSERT INTO recordings VALUES ('room','host','new-id','new.duckdb',current_timestamp)", []).unwrap();
-            let count: i64 = settings
-                .connection()
-                .query_row("SELECT count(*) FROM recordings", [], |r| r.get(0))
+            let id = settings.import_session(&source).unwrap();
+            let list = settings.list_sessions(None).unwrap();
+            assert_eq!(list.len(), 1);
+            assert_eq!(
+                (list[0].session_id.as_str(), list[0].username.as_str()),
+                (id.as_str(), "guest")
+            );
+            assert!(list[0].path.starts_with(root.join("sessions")));
+            assert!(source.exists(), "the original is left where it was");
+            // The same session again is refused; so is a file that isn't a session.
+            assert!(
+                settings
+                    .import_session(&source)
+                    .unwrap_err()
+                    .contains("already")
+            );
+            let junk = source_root.join("junk.duckdb");
+            std::fs::write(&junk, b"nope").unwrap();
+            assert!(settings.import_session(&junk).is_err());
+            let empty = source_root.join("empty.duckdb");
+            Connection::open(&empty)
+                .unwrap()
+                .execute_batch("CREATE TABLE t (a INT)")
                 .unwrap();
-            assert_eq!(count, 2);
+            assert!(
+                settings
+                    .import_session(&empty)
+                    .unwrap_err()
+                    .contains("isn't a TTOverlay")
+            );
+            // Nothing half-done is left behind.
+            let stray: Vec<_> = std::fs::read_dir(root.join("sessions"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with('.'))
+                .collect();
+            assert!(stray.is_empty(), "{stray:?}");
         }
+        std::fs::remove_dir_all(source_root).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 

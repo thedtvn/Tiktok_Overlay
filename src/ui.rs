@@ -21,11 +21,11 @@ use gpui_kit::component::{
 use gpui_kit::http_client::HttpClient;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, BorderStyle, Bounds, Context, DragMoveEvent,
-    Entity, FollowMode, FontWeight, Global, InteractiveElement as _, IntoElement, ListAlignment,
-    ListState, MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Point, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled, Subscription, Task, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, canvas, div, fill, hsla, list, point,
-    prelude::FluentBuilder as _, px, quad, size,
+    Entity, ExternalPaths, FollowMode, FontWeight, Global, InteractiveElement as _, IntoElement,
+    ListAlignment, ListState, MouseButton, MouseDownEvent, ParentElement as _, PathBuilder,
+    PathPromptOptions, Point, Render, ScrollHandle, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, fill,
+    hsla, list, point, prelude::FluentBuilder as _, px, quad, size,
 };
 
 use crate::dashboard::{
@@ -1643,6 +1643,28 @@ fn format_ago(ms: i64) -> String {
     }
 }
 
+/// The success toast message after importing one or several session files.
+fn import_success_toast(count: usize, username: Option<&str>) -> String {
+    match (count, username) {
+        (1, Some(user)) if !user.is_empty() => format!("Imported @{user}'s session"),
+        (1, _) => "Imported 1 session".to_string(),
+        (n, _) => format!("Imported {n} sessions"),
+    }
+}
+
+/// Filter a dropped or selected list of file paths to only those with a `.duckdb` extension.
+fn filter_duckdb_paths(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    paths
+        .iter()
+        .filter(|p| {
+            p.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("duckdb"))
+        })
+        .cloned()
+        .collect()
+}
+
 /// The last-seen cell: the time, plus the span since first seen when there is one. The time comes
 /// first and is separated by a plain space, so a copy always starts with the time.
 fn last_seen_text(last_display: &str, first_ms: i64, last_ms: i64) -> String {
@@ -2472,6 +2494,8 @@ pub struct RecorderView {
     snapshot: Snapshot,
     local_error: Option<String>,
     pending_error_toast: Option<String>,
+    pending_success_toast: Option<String>,
+    pending_import_single_id: Option<String>,
     last_error_revision: u64,
     current_page: CurrentPage,
 
@@ -2512,6 +2536,7 @@ pub struct RecorderView {
 
     // Session deletion (confirmation lives in a modal dialog; this only guards the in-flight request)
     is_deleting: bool,
+    is_importing: bool,
     // Continue / Mark Stopped on interrupted sessions: one request at a time
     session_action_pending: bool,
 
@@ -2778,6 +2803,8 @@ impl RecorderView {
             snapshot,
             local_error: None,
             pending_error_toast: None,
+            pending_success_toast: None,
+            pending_import_single_id: None,
             last_error_revision,
             current_page: CurrentPage::Sessions,
 
@@ -2819,6 +2846,7 @@ impl RecorderView {
             query_generation: 0,
 
             is_deleting: false,
+            is_importing: false,
             session_action_pending: false,
 
             theme_preference,
@@ -3448,6 +3476,14 @@ impl RecorderView {
                                     view.selected_session_id = Some(sel.session_id.clone());
                                 }
                             }
+                            if let Some(target_id) = view.pending_import_single_id.take() {
+                                let user = data
+                                    .sessions
+                                    .iter()
+                                    .find(|s| s.session_id == target_id)
+                                    .map(|s| s.username.as_str());
+                                view.pending_success_toast = Some(import_success_toast(1, user));
+                            }
                             // Reply rows go into the table feed, not into `dashboard_data`: the
                             // feed owns what the table shows. A cursor-less reply carries the
                             // chart; keep the last one if this reply has none.
@@ -3721,6 +3757,76 @@ impl RecorderView {
                         cx.notify();
                     }
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the native file picker to choose one or more .duckdb session files to import.
+    fn handle_open_import_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.is_importing {
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            if paths.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |view, cx| view.import_paths(paths, cx));
+        })
+        .detach();
+    }
+
+    /// Import session files in the background, reporting successes and failures through toasts.
+    fn import_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.is_importing {
+            return;
+        }
+        self.is_importing = true;
+        let recorder = self.recorder.clone();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let (successes, errors) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut successes = Vec::new();
+                    let mut errors = Vec::new();
+                    for path in paths {
+                        match recorder.import_session(path) {
+                            Ok(id) => successes.push(id),
+                            Err(err) => errors.push(err),
+                        }
+                    }
+                    (successes, errors)
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.is_importing = false;
+                if !errors.is_empty() {
+                    view.pending_error_toast = Some(errors.join(" • "));
+                }
+                if !successes.is_empty() {
+                    let count = successes.len();
+                    let first_id = successes[0].clone();
+                    view.selected_session_id = Some(first_id.clone());
+                    if count == 1 {
+                        view.pending_import_single_id = Some(first_id);
+                    } else {
+                        view.pending_success_toast = Some(import_success_toast(count, None));
+                    }
+                    view.trigger_dashboard_query(cx);
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -5574,6 +5680,11 @@ impl Render for RecorderView {
             window.push_notification(Notification::error(err).title("Application Alert"), cx);
         }
 
+        // Fire toast for successful operations (e.g. session import)
+        if let Some(msg) = self.pending_success_toast.take() {
+            window.push_notification(Notification::success(msg).title("Import"), cx);
+        }
+
         let is_recording = self.snapshot.status == "Recording";
         let is_active = self.snapshot.active;
         let overlay_open = self.is_overlay_open(cx);
@@ -6368,6 +6479,14 @@ impl RecorderView {
                     .child("Every live is saved in its own database in this folder."),
             )
             .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Session files in the sessions folder are listed automatically; you can also copy files there or use Import.",
+                    ),
+            )
+            .child(
                 h_flex()
                     .gap_3()
                     .items_center()
@@ -6547,10 +6666,31 @@ impl RecorderView {
                             ),
                     )
                     .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Select a session to inspect detailed analytics and timeline"),
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Select a session to inspect detailed analytics and timeline"),
+                            )
+                            .child(
+                                Button::new("import-session-btn")
+                                    .ghost()
+                                    .compact()
+                                    .icon(gpui_kit::assets::IconName::FileUp)
+                                    .label(if self.is_importing {
+                                        "Importing…"
+                                    } else {
+                                        "Import session"
+                                    })
+                                    .tooltip("Import .duckdb session files into your sessions folder")
+                                    .disabled(self.is_importing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.handle_open_import_dialog(cx);
+                                    })),
+                            ),
                     ),
             )
             // Vertical Sessions List Container: its own scroll area + scrollbar
@@ -6565,6 +6705,12 @@ impl RecorderView {
                     .bg(cx.theme().group_box)
                     .overflow_hidden()
                     .vertical_scrollbar(&self.session_list_scroll_handle)
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        let duckdb_files = filter_duckdb_paths(paths.paths());
+                        if !duckdb_files.is_empty() {
+                            this.import_paths(duckdb_files, cx);
+                        }
+                    }))
                     .child(
                 v_flex()
                     .id("sessions-scroll-container")
@@ -6596,6 +6742,22 @@ impl RecorderView {
                                             .text_size(px(12.))
                                             .text_color(cx.theme().muted_foreground)
                                             .child("Enter a TikTok username above and click Start Recording to archive your first stream."),
+                                    )
+                                    .child(
+                                        Button::new("empty-import-session-btn")
+                                            .ghost()
+                                            .compact()
+                                            .icon(gpui_kit::assets::IconName::FileUp)
+                                            .label(if self.is_importing {
+                                                "Importing…"
+                                            } else {
+                                                "Import session"
+                                            })
+                                            .tooltip("Import .duckdb session files into your sessions folder")
+                                            .disabled(self.is_importing)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.handle_open_import_dialog(cx);
+                                            })),
                                     ),
                             )
                         } else {
@@ -9663,5 +9825,42 @@ mod tests {
         let mut sess = base.clone();
         sess.session_id = Some("s2".into());
         assert_ne!(view_signature(&base), view_signature(&sess));
+    }
+
+    #[test]
+    fn import_toast_formats_single_and_multiple_imports() {
+        use super::import_success_toast;
+        assert_eq!(
+            import_success_toast(1, Some("duong")),
+            "Imported @duong's session"
+        );
+        assert_eq!(import_success_toast(1, Some("")), "Imported 1 session");
+        assert_eq!(import_success_toast(1, None), "Imported 1 session");
+        assert_eq!(
+            import_success_toast(3, Some("duong")),
+            "Imported 3 sessions"
+        );
+        assert_eq!(import_success_toast(5, None), "Imported 5 sessions");
+    }
+
+    #[test]
+    fn dropped_files_are_filtered_to_duckdb_only() {
+        use super::filter_duckdb_paths;
+        use std::path::PathBuf;
+        let paths = vec![
+            PathBuf::from("session_1.duckdb"),
+            PathBuf::from("notes.txt"),
+            PathBuf::from("archive.DUCKDB"),
+            PathBuf::from(".import-temp"),
+            PathBuf::from("video.mp4"),
+        ];
+        let filtered = filter_duckdb_paths(&paths);
+        assert_eq!(
+            filtered,
+            vec![
+                PathBuf::from("session_1.duckdb"),
+                PathBuf::from("archive.DUCKDB"),
+            ]
+        );
     }
 }

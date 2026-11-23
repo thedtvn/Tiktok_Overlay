@@ -32,6 +32,8 @@ enum Work {
         Reply<Vec<crate::recorder::LiveEvent>>,
     ),
     Delete(String, Reply<()>),
+    /// Copy a session file from anywhere into the sessions folder; replies with its id.
+    Import(PathBuf, Reply<String>),
     SessionUsername(String, Reply<String>),
     ResumeSession(String, Reply<()>),
     FinalizeSession(String, Reply<()>),
@@ -178,7 +180,7 @@ impl Writer {
                         // DuckDB instance with conflicting writer locks.
                         let result = if let Some(db) = store.as_mut() {
                             flush(db, &mut pending, &snapshot)
-                        } else { Ok(()) }.and_then(|_| dashboard::query(settings.connection(), settings.root(), store.as_ref(), request));
+                        } else { Ok(()) }.and_then(|_| dashboard::query(&settings, store.as_ref(), request));
                         let _ = reply.send(result);
                     }
                     Some(Work::History(request, reply)) => {
@@ -193,6 +195,9 @@ impl Writer {
                     Some(Work::Delete(session_id, reply)) => {
                         let result = settings.delete_session(&session_id, store.as_ref().map(|db| db.path.as_path()));
                         let _ = reply.send(result);
+                    }
+                    Some(Work::Import(source, reply)) => {
+                        let _ = reply.send(settings.import_session(&source));
                     }
                     Some(Work::Finish(reason, reply)) => {
                         let finished_path = store.as_ref().map(|db| db.path.clone());
@@ -315,6 +320,10 @@ impl Writer {
 
     pub fn delete_session(&self, session_id: String) -> Result<(), String> {
         self.request(|reply| Work::Delete(session_id, reply))
+    }
+
+    pub fn import_session(&self, source: PathBuf) -> Result<String, String> {
+        self.request(|reply| Work::Import(source, reply))
     }
 
     pub fn history(

@@ -26,7 +26,9 @@ Default data directory: `%LOCALAPPDATA%\TTOverlay`.
 
 Set `TTOVERLAY_DATA_DIR` to override it (useful for testing or portable data storage). **Settings → Open data folder** opens this folder in Explorer.
 
-- `settings.duckdb`: saved usernames, last selected username, and the live-to-recording database index.
+- `settings.duckdb`: app preferences, saved usernames and the last selected username. It holds no list of sessions.
+- `sessions\`: one `.duckdb` file per session. **This folder is the session list**: every session file in it is shown (read from its own `session` table, newest first), a file copied in appears on the next refresh, and a file removed disappears. Files that aren't session databases, and the app's own temporary files (names starting with `.`), are ignored. Two files holding the same session are listed once. Older versions also kept a `recordings` index in `settings.duckdb`; it's no longer read.
+- **Import:** *Import session* copies a session file from anywhere into `sessions\` (the original isn't changed). The copy is opened once first, so a pending write log is replayed and an older layout is brought up to date; a file that isn't a TTOverlay session, or a session already in the list, is refused.
 - `sessions/<username>_<creation-ms>_<uuid>.duckdb`: one database per recording session.
 
 Stop and confirmed `LiveEnded` finish a session. Starting again creates a new session database, even if the same broadcaster/room is still live. A transient disconnect reconnects within the active session and never creates a new file by itself. An interrupted recording without a recorded finish can be resumed on restart. A different room/live ID creates a different session. No recording file is created until the initial room lookup succeeds.
@@ -100,7 +102,7 @@ While nothing is recording, the app converts older session files one at a time i
 
 Use **Delete** on a session row and confirm the username/date in the modal popup. This permanently removes that session's database (and WAL if present) and its entry from settings. It does not delete saved usernames, app settings, or other sessions. The active recording/reconnecting session cannot be deleted until Stop finishes saving it. Deletion runs through the ordered writer so it cannot race an active write or dashboard query.
 
-The file is first staged by rename; if index removal fails, staged files are restored where possible. A locked/unwritable file or cleanup failure is reported as an error toast. Like any filesystem-plus-database operation, deletion is not crash-atomic across both stores: an abrupt process/power failure can leave a staged `.deleted-*` file requiring manual cleanup/recovery. This is ordinary file deletion, not a secure disk wipe.
+The file and its write log are first staged by rename; if either rename fails, both are restored. A locked/unwritable file or cleanup failure is reported as an error toast. Like any filesystem-plus-database operation, deletion is not crash-atomic across both stores: an abrupt process/power failure can leave a staged `.deleted-*` file requiring manual cleanup/recovery. This is ordinary file deletion, not a secure disk wipe.
 
 ## Appearance and layout
 

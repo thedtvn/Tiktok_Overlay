@@ -231,53 +231,31 @@ const GIFT_CTE: &str = "WITH final_gifts AS (
 )";
 
 pub fn query(
-    settings: &Connection,
-    root: &std::path::Path,
+    settings: &crate::storage::Settings,
     active: Option<&crate::storage::SessionStore>,
     request: DashboardRequest,
 ) -> StoreResult<DashboardData> {
-    let mut stmt = settings
-        .prepare(
-            "SELECT session_id, username, room_id, database_file,
-        cast(created_at AS VARCHAR) FROM recordings ORDER BY created_at DESC, session_id DESC",
-        )
-        .map_err(|e| e.to_string())?;
-    let entries = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
+    // The session list is the sessions folder itself (newest first).
+    let open = active.map(|db| (db.path.as_path(), db.connection()));
     let mut data = DashboardData::default();
-    for entry in entries {
-        let (session_id, username, room_id, filename, created) =
-            entry.map_err(|e| e.to_string())?;
-        // Filenames come only from our settings index; never accept a UI-provided path.
-        if std::path::Path::new(&filename).components().count() != 1 {
-            return Err("Invalid session database filename in settings".into());
-        }
-        let path = root.join("sessions").join(filename);
-        if !path.is_file() {
-            continue;
-        }
+    for file in settings.list_sessions(open)? {
+        let path = file.path;
         let db = if let Some(active) = active.filter(|db| db.path == path) {
             active.connection().try_clone().map_err(|e| e.to_string())?
         } else {
-            crate::storage::open_session_db(&path)?
+            match crate::storage::open_session_db(&path) {
+                Ok(db) => db,
+                // Open in another program: leave it out of this refresh rather than failing.
+                Err(_) => continue,
+            }
         };
         db.execute_batch("SET TimeZone = 'UTC'")
             .map_err(|e| e.to_string())?;
         crate::storage::prepare_analytics(&db)?;
         let mut summary = SessionSummary {
-            session_id,
-            username,
-            room_id,
-            started_at: created,
+            session_id: file.session_id,
+            username: file.username,
+            room_id: file.room_id,
             database_path: path.display().to_string(),
             ..Default::default()
         };
@@ -1177,8 +1155,7 @@ mod tests {
                 ..Default::default()
             };
             let data = query(
-                settings.connection(),
-                &root,
+                &settings,
                 Some(&db),
                 request(DetailTab::Timeline, Some("like")),
             )
@@ -1188,13 +1165,7 @@ mod tests {
             assert!(data.rows.iter().all(|r| r.event_type == "like"));
             assert_eq!(data.rows[1].count, 10, "taps travel as the row's count");
             assert_eq!(data.chart.iter().map(|p| p.like_taps).sum::<u64>(), 16);
-            let users = query(
-                settings.connection(),
-                &root,
-                Some(&db),
-                request(DetailTab::Users, None),
-            )
-            .unwrap();
+            let users = query(&settings, Some(&db), request(DetailTab::Users, None)).unwrap();
             let likes: Vec<_> = users
                 .rows
                 .iter()
@@ -1383,14 +1354,12 @@ mod tests {
             // appended to between requests.
             fn request(
                 settings: &Settings,
-                root: &std::path::Path,
                 db: &crate::storage::SessionStore,
                 before: Option<TimelineCursor>,
                 after: Option<TimelineCursor>,
             ) -> DashboardData {
                 query(
-                    settings.connection(),
-                    root,
+                    settings,
                     Some(db),
                     DashboardRequest {
                         limit: 2,
@@ -1415,7 +1384,7 @@ mod tests {
                 }
             };
             // Initial page: the newest rows, oldest → newest (newest at the bottom).
-            let newest = request(&settings, &root, &db, None, None);
+            let newest = request(&settings, &db, None, None);
             assert_eq!(keys(&newest), ["chat:d", "chat:e"]);
             assert_eq!(newest.total_rows, 5);
             assert!(
@@ -1423,32 +1392,26 @@ mod tests {
                 "first request also returns the chart"
             );
             // Scrolling up returns strictly older rows, never repeating or skipping.
-            let older = request(&settings, &root, &db, Some(cursor(&newest, true)), None);
+            let older = request(&settings, &db, Some(cursor(&newest, true)), None);
             assert_eq!(keys(&older), ["chat:b", "chat:c"]);
             assert!(older.chart.is_empty(), "cursor requests skip the chart");
-            let oldest = request(&settings, &root, &db, Some(cursor(&older, true)), None);
+            let oldest = request(&settings, &db, Some(cursor(&older, true)), None);
             assert_eq!(keys(&oldest), ["chat:a"]);
             assert!(
-                request(&settings, &root, &db, Some(cursor(&oldest, true)), None)
+                request(&settings, &db, Some(cursor(&oldest, true)), None)
                     .rows
                     .is_empty()
             );
             // Live tail: rows newer than the bottom row.
             assert!(
-                request(&settings, &root, &db, None, Some(cursor(&newest, false)))
+                request(&settings, &db, None, Some(cursor(&newest, false)))
                     .rows
                     .is_empty()
             );
             db.append(&[row("chat:f", "chat", Some(1), base + 20)])
                 .unwrap();
             assert_eq!(
-                keys(&request(
-                    &settings,
-                    &root,
-                    &db,
-                    None,
-                    Some(cursor(&newest, false))
-                )),
+                keys(&request(&settings, &db, None, Some(cursor(&newest, false)))),
                 ["chat:f"]
             );
         }
@@ -1555,8 +1518,7 @@ mod tests {
             .unwrap();
             let users = |sort: UserSort, descending: bool, min_chats: u32, start: &str| {
                 query(
-                    settings.connection(),
-                    &root,
+                    &settings,
                     Some(&db),
                     DashboardRequest {
                         tab: DetailTab::Users,
@@ -1618,8 +1580,7 @@ mod tests {
             ])
             .unwrap();
             let data = query(
-                settings.connection(),
-                &root,
+                &settings,
                 Some(&db),
                 DashboardRequest {
                     tab: DetailTab::Gifts,
@@ -1677,13 +1638,7 @@ mod tests {
                 replay,
             ])
             .unwrap();
-            let data = query(
-                settings.connection(),
-                &root,
-                Some(&db),
-                DashboardRequest::default(),
-            )
-            .unwrap();
+            let data = query(&settings, Some(&db), DashboardRequest::default()).unwrap();
             assert_eq!(
                 (
                     data.metrics.total_joins,
@@ -1698,8 +1653,7 @@ mod tests {
             assert!(data.selected.as_ref().unwrap().database_size_bytes > 0);
             assert_eq!(data.selected.as_ref().unwrap().status, "recording");
             let user = query(
-                settings.connection(),
-                &root,
+                &settings,
                 Some(&db),
                 DashboardRequest {
                     tab: DetailTab::Users,
@@ -1712,8 +1666,7 @@ mod tests {
             assert_eq!(user.rows[0].count, 3);
             assert_eq!(user.rows[0].coins, 3);
             let gifts = query(
-                settings.connection(),
-                &root,
+                &settings,
                 Some(&db),
                 DashboardRequest {
                     tab: DetailTab::Gifts,
@@ -1730,8 +1683,7 @@ mod tests {
             assert_eq!(gifts.rows[0].username, "viewer42");
             assert_eq!(gifts.rows[0].event_key, "gift:2");
             let repeats = query(
-                settings.connection(),
-                &root,
+                &settings,
                 Some(&db),
                 DashboardRequest {
                     repeat_only: true,
@@ -1742,8 +1694,7 @@ mod tests {
             .unwrap();
             assert_eq!(repeats.total_rows, 3);
             let literal = query(
-                settings.connection(),
-                &root,
+                &settings,
                 Some(&db),
                 DashboardRequest {
                     search: "'".into(),
@@ -1754,8 +1705,7 @@ mod tests {
             assert_eq!(literal.total_rows, 1);
             assert!(
                 query(
-                    settings.connection(),
-                    &root,
+                    &settings,
                     Some(&db),
                     DashboardRequest {
                         start_time: "bad date".into(),
@@ -1765,8 +1715,7 @@ mod tests {
                 .is_err()
             );
             let range = query(
-                settings.connection(),
-                &root,
+                &settings,
                 Some(&db),
                 DashboardRequest {
                     start_time: "2023-11-14 22:13:20.004".into(),
@@ -1777,8 +1726,7 @@ mod tests {
             .unwrap();
             assert_eq!(range.total_rows, 2);
             let page = query(
-                settings.connection(),
-                &root,
+                &settings,
                 Some(&db),
                 DashboardRequest {
                     offset: 100,
@@ -1789,13 +1737,7 @@ mod tests {
             assert!(page.rows.is_empty());
             assert_eq!(page.total_rows, 6);
             drop(db);
-            let interrupted = query(
-                settings.connection(),
-                &root,
-                None,
-                DashboardRequest::default(),
-            )
-            .unwrap();
+            let interrupted = query(&settings, None, DashboardRequest::default()).unwrap();
             assert_eq!(interrupted.selected.unwrap().status, "interrupted");
         }
         std::fs::remove_dir_all(root).unwrap();

@@ -426,6 +426,13 @@ impl Recorder {
         self.inner.writer.delete_session(session_id)
     }
 
+    /// Copies a session `.duckdb` file into the sessions folder so it shows in the list; the
+    /// original is left as it is. Returns the imported session's id. Blocks on the DB writer:
+    /// call from a background task.
+    pub fn import_session(&self, source: std::path::PathBuf) -> Result<String, String> {
+        self.inner.writer.import_session(source)
+    }
+
     /// Older overlay items from the active session. Blocks on the DB writer:
     /// call from a background task, never the UI thread.
     pub fn overlay_history(&self, request: HistoryRequest) -> Result<Vec<LiveEvent>, String> {
