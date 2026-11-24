@@ -4,8 +4,9 @@
     candle -dVersion=1.2.3 -dSourceDir=<folder with ttoverlay.exe> -dAssetsDir=assets
     light -ext WixUIExtension
   Per-user install (no admin prompt) into %LOCALAPPDATA%\Programs\TTOverlay, with Start menu
-  and desktop shortcuts. Upgrades replace older versions. Recordings and settings live in
-  %LOCALAPPDATA%\TTOverlay and are never touched by install or uninstall.
+  and desktop shortcuts. Upgrades remove the older version and reuse its folder. Recordings and
+  settings live in %LOCALAPPDATA%\TTOverlay; upgrades keep them, and an interactive uninstall
+  asks whether to delete them (default: keep).
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <!-- UpgradeCode must never change: it is how newer versions find and replace older ones. -->
@@ -13,9 +14,33 @@
            Manufacturer="TTOverlay" UpgradeCode="F0DC1D35-6479-4FED-A3F7-4A49CEA3AAC9">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"
              Description="TTOverlay $(var.Version)" Comments="TikTok Live recorder, statistics and overlay" />
+    <!-- Installing any build (same version too: CI builds share it) first removes the old one. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of TTOverlay is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Remember the install folder: InstallDir (written below) is read back on the next
+         install/upgrade and becomes the default, unless a folder is given on the command line. -->
+    <Property Id="REMEMBEREDINSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="PreviousInstallFolder" Root="HKCU" Key="Software\TTOverlay"
+                      Name="InstallDir" Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[REMEMBEREDINSTALLFOLDER]" Before="CostInitialize"
+                 Sequence="both">NOT INSTALLFOLDER AND REMEMBEREDINSTALLFOLDER</SetProperty>
+    <!-- Shows the folder in Apps & features. -->
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize"
+                 Sequence="execute" />
+
+    <!-- On an interactive uninstall (not upgrades, not /qn), the app asks whether to also delete
+         the recordings and settings in %LOCALAPPDATA%\TTOverlay; the default is to keep them. -->
+    <CustomAction Id="AskRemoveData" FileKey="TtoverlayExe"
+                  ExeCommand="--uninstall &quot;[LocalAppDataFolder]TTOverlay&quot;"
+                  Execute="immediate" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="AskRemoveData" After="InstallInitialize">
+        REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND UILevel &gt;= 3
+      </Custom>
+    </InstallExecuteSequence>
 
     <Icon Id="AppIcon" SourceFile="$(var.AssetsDir)\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
@@ -42,6 +67,10 @@
         <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
       </Component>
+      <Component Id="InstallDirRegistry" Guid="38796841-682A-475D-85D5-45F1B2B7ADA7">
+        <RegistryValue Root="HKCU" Key="Software\TTOverlay" Name="InstallDir" Type="string"
+                       Value="[INSTALLFOLDER]" KeyPath="yes" />
+      </Component>
       <!-- DuckDB is compiled into ttoverlay.exe. An older install's duckdb.dll belonged to a
            component that a major upgrade removes along with the rest of the old version. -->
 
@@ -65,6 +94,7 @@
 
     <Feature Id="Main" Title="TTOverlay" Level="1">
       <ComponentRef Id="AppExe" />
+      <ComponentRef Id="InstallDirRegistry" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
     </Feature>

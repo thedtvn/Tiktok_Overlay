@@ -16,6 +16,8 @@ Every push makes a draft release `TTOverlay-<version>-<commit>` (e.g. `TTOverlay
 - `TTOverlay-….msi`: Windows Installer
 - `TTOverlay-…-portable.exe`: the app itself, no install (one file)
 
+Installing a newer build replaces the old one in the folder it was installed to. Uninstalling asks whether to also delete your recordings and settings (default: keep them).
+
 ## Build
 
 ```powershell
