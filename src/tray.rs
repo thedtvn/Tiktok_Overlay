@@ -32,7 +32,8 @@ pub struct Tray(Rc<State>);
 
 impl Tray {
     pub fn install(window: &Window) -> Option<Self> {
-        let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+        let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+        else {
             return None;
         };
         let hwnd = HWND(handle.hwnd.get() as *mut _);
