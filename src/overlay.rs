@@ -234,6 +234,13 @@ impl OverlaySettings {
         self.show_joins && matches!(self.join_mode, JoinMode::AlwaysShow | JoinMode::LineBased)
     }
 
+    /// The metrics island (viewers, likes, coins) exists only when at least one of its
+    /// counters is on. "Unique joiners" lives inside the viewer counter, so it can't keep
+    /// the island alive alone; gift and like *rows* in the feed are separate switches.
+    pub fn shows_metrics(&self) -> bool {
+        self.show_viewers || self.show_likes || self.show_gift_counter
+    }
+
     pub fn scale(&self) -> f32 {
         self.scale_percent
             .clamp(*Self::SCALE.start(), *Self::SCALE.end()) as f32
@@ -1531,127 +1538,130 @@ impl Render for OverlayView {
                     .m_1()
                     .gap(px(7.0 * s))
                     .overflow_hidden()
-                    // Island 1: metrics
-                    .child(
-                        island(panel_bg, s)
-                            .flex_shrink_0()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_x(px(12.0 * s))
-                            .gap_y(px(4.0 * s))
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .min_w_0()
-                                    .gap_x(px(12.0 * s))
-                                    .gap_y(px(4.0 * s))
-                                    .items_center()
-                                    .when(self.settings.show_viewers, |this| {
-                                        this.child(
-                                            h_flex()
-                                                .gap(px(4.0 * s))
-                                                .items_center()
-                                                .child(
-                                                    Icon::new(IconName::Eye)
-                                                        .size(px(14.0 * s))
-                                                        .text_color(hsla(
-                                                            205.0 / 360.0,
-                                                            0.85,
-                                                            0.68,
-                                                            1.0,
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.0 * s))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .child(format!(
-                                                            "{} viewers",
-                                                            self.snapshot.viewers
-                                                        )),
-                                                )
-                                                .when(
-                                                    self.settings.show_unique_joiners
-                                                        && self.snapshot.unique_viewers > 0,
-                                                    |this| {
-                                                        this.child(
-                                                            div()
-                                                                .text_size(px(11.0 * s))
-                                                                .text_color(white(0.7))
-                                                                .child(format!(
-                                                                    "{} unique joiners",
-                                                                    self.snapshot.unique_viewers
-                                                                )),
-                                                        )
-                                                    },
-                                                )
-                                                .when(
-                                                    self.settings.show_unique_joiners
-                                                        && self.snapshot.repeat_joins > 0,
-                                                    |this| {
-                                                        this.child(
-                                                            div()
-                                                                .text_size(px(11.0 * s))
-                                                                .text_color(white(0.7))
-                                                                .child(format!(
-                                                                    "({} repeat)",
-                                                                    self.snapshot.repeat_joins
-                                                                )),
-                                                        )
-                                                    },
-                                                ),
-                                        )
-                                    })
-                                    .when(self.settings.show_likes, |this| {
-                                        this.child(
-                                            h_flex()
-                                                .gap(px(4.0 * s))
-                                                .items_center()
-                                                .child(
-                                                    Icon::new(IconName::Heart)
-                                                        .size(px(14.0 * s))
-                                                        .text_color(hsla(
-                                                            340.0 / 360.0,
-                                                            0.85,
-                                                            0.70,
-                                                            1.0,
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.0 * s))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .child(format!("{}", self.snapshot.likes)),
-                                                ),
-                                        )
-                                    })
-                                    .when(self.settings.show_gift_counter, |this| {
-                                        this.child(
-                                            h_flex()
-                                                .gap(px(4.0 * s))
-                                                .items_center()
-                                                .child(
-                                                    Icon::new(IconName::Star)
-                                                        .size(px(14.0 * s))
-                                                        .text_color(hsla(
-                                                            42.0 / 360.0,
-                                                            0.95,
-                                                            0.62,
-                                                            1.0,
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.0 * s))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .child(format!("{}", self.snapshot.coins)),
-                                                ),
-                                        )
-                                    }),
-                            ),
-                    )
+                    // Island 1: metrics. Not built at all when every counter is off, so there is
+                    // no empty glass strip, padding or flex gap left behind.
+                    .when(self.settings.shows_metrics(), |this| {
+                        this.child(
+                            island(panel_bg, s)
+                                .flex_shrink_0()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_x(px(12.0 * s))
+                                .gap_y(px(4.0 * s))
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .min_w_0()
+                                        .gap_x(px(12.0 * s))
+                                        .gap_y(px(4.0 * s))
+                                        .items_center()
+                                        .when(self.settings.show_viewers, |this| {
+                                            this.child(
+                                                h_flex()
+                                                    .gap(px(4.0 * s))
+                                                    .items_center()
+                                                    .child(
+                                                        Icon::new(IconName::Eye)
+                                                            .size(px(14.0 * s))
+                                                            .text_color(hsla(
+                                                                205.0 / 360.0,
+                                                                0.85,
+                                                                0.68,
+                                                                1.0,
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0 * s))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .child(format!(
+                                                                "{} viewers",
+                                                                self.snapshot.viewers
+                                                            )),
+                                                    )
+                                                    .when(
+                                                        self.settings.show_unique_joiners
+                                                            && self.snapshot.unique_viewers > 0,
+                                                        |this| {
+                                                            this.child(
+                                                                div()
+                                                                    .text_size(px(11.0 * s))
+                                                                    .text_color(white(0.7))
+                                                                    .child(format!(
+                                                                        "{} unique joiners",
+                                                                        self.snapshot.unique_viewers
+                                                                    )),
+                                                            )
+                                                        },
+                                                    )
+                                                    .when(
+                                                        self.settings.show_unique_joiners
+                                                            && self.snapshot.repeat_joins > 0,
+                                                        |this| {
+                                                            this.child(
+                                                                div()
+                                                                    .text_size(px(11.0 * s))
+                                                                    .text_color(white(0.7))
+                                                                    .child(format!(
+                                                                        "({} repeat)",
+                                                                        self.snapshot.repeat_joins
+                                                                    )),
+                                                            )
+                                                        },
+                                                    ),
+                                            )
+                                        })
+                                        .when(self.settings.show_likes, |this| {
+                                            this.child(
+                                                h_flex()
+                                                    .gap(px(4.0 * s))
+                                                    .items_center()
+                                                    .child(
+                                                        Icon::new(IconName::Heart)
+                                                            .size(px(14.0 * s))
+                                                            .text_color(hsla(
+                                                                340.0 / 360.0,
+                                                                0.85,
+                                                                0.70,
+                                                                1.0,
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0 * s))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .child(format!("{}", self.snapshot.likes)),
+                                                    ),
+                                            )
+                                        })
+                                        .when(self.settings.show_gift_counter, |this| {
+                                            this.child(
+                                                h_flex()
+                                                    .gap(px(4.0 * s))
+                                                    .items_center()
+                                                    .child(
+                                                        Icon::new(IconName::Star)
+                                                            .size(px(14.0 * s))
+                                                            .text_color(hsla(
+                                                                42.0 / 360.0,
+                                                                0.95,
+                                                                0.62,
+                                                                1.0,
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0 * s))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .child(format!("{}", self.snapshot.coins)),
+                                                    ),
+                                            )
+                                        }),
+                                ),
+                        )
+                    })
                     // Top contributors (optional)
                     .when(
                         self.settings.show_rankings && !self.snapshot.rankings.is_empty(),
@@ -1983,6 +1993,28 @@ mod tests {
         let s: OverlaySettings =
             serde_json::from_str(r#"{"show_gifts":false,"show_gift_counter":true}"#).unwrap();
         assert!(!s.show_gifts && s.show_gift_counter);
+    }
+
+    #[test]
+    fn metrics_island_needs_at_least_one_counter() {
+        let mut s = OverlaySettings::default();
+        s.show_viewers = false;
+        s.show_likes = false;
+        s.show_gift_counter = false;
+        // Feed rows and unique joiners don't count: they aren't metric children.
+        s.show_gifts = true;
+        s.show_like_rows = true;
+        s.show_unique_joiners = true;
+        s.show_rankings = true;
+        assert!(!s.shows_metrics());
+        s.show_viewers = true;
+        assert!(s.shows_metrics());
+        s.show_viewers = false;
+        s.show_likes = true;
+        assert!(s.shows_metrics());
+        s.show_likes = false;
+        s.show_gift_counter = true;
+        assert!(s.shows_metrics());
     }
 
     #[test]

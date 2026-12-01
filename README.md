@@ -6,6 +6,8 @@ A Windows app that records TikTok Live sessions, shows their statistics, and put
 - **Statistics:** per session: an activity chart you can zoom and drag, and Events, Chat, Users, Gifts and Contributors tables with search, filters and resizable columns.
 - **Overlay:** a transparent, click-through window with chat, join and gift alerts, viewer/like/coin counters and top contributors. Size, opacity, blur and alert behaviour are adjustable.
 
+Closing the main window keeps TTOverlay recording in the system tray without closing the overlay. Use the tray icon to open the window again or exit.
+
 Everything stays on your computer in `%LOCALAPPDATA%\TTOverlay` (one small DuckDB file per session). Set `TTOVERLAY_DATA_DIR` to use another folder.
 
 ## Download

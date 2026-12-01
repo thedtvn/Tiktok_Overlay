@@ -33,7 +33,7 @@ reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.12" }
 # console for every such text. With `logging` it goes through the `log` crate instead, which
 # this app doesn't print. The text still renders; it just can't break mid-word in those scripts.
 icu_provider = { version = "2", default-features = false, features = ["logging"] }
-windows = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader"] }
+windows = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_UI_Shell"] }
 
 # Large TikTok event values overflow the Windows stack in unoptimized code.
 # Optimize only the event-handling crates while retaining debug symbols.

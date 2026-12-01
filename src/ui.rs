@@ -7802,8 +7802,44 @@ pub fn run(recorder: Recorder) {
             })
             .expect("failed to open main window");
 
+            #[cfg(target_os = "windows")]
+            {
+                let _ = main_window_handle.update(cx, |_view, window, cx| {
+                    if let Some(tray) = crate::tray::Tray::install(window) {
+                        let tray = Rc::new(tray);
+                        let close_tray = tray.clone();
+                        window.on_window_should_close(cx, move |_, _| !close_tray.hide());
+                        let quit_tray = tray.clone();
+                        cx.on_app_quit(move |_| {
+                            quit_tray.remove();
+                            async {}
+                        })
+                        .detach();
+                        let weak_tray = Rc::downgrade(&tray);
+                        cx.spawn(async move |cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(100))
+                                    .await;
+                                let Some(tray) = weak_tray.upgrade() else {
+                                    break;
+                                };
+                                if !tray.alive() {
+                                    break;
+                                }
+                                if tray.exit_requested() {
+                                    cx.update(|cx| cx.quit());
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                    }
+                });
+            }
+
             let main_window_id = main_window_handle.window_id();
-            // Closing main window cleanly terminates entire application and shuts down recorder
+            // Actual destruction remains a fallback for terminating the application.
             cx.on_window_closed(move |cx, closed_id| {
                 if closed_id == main_window_id || cx.windows().is_empty() {
                     cx.quit();

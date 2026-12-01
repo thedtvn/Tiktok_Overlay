@@ -103,7 +103,7 @@ begin
   if (Uninstaller = '') or not FileExists(Uninstaller) then Exit;
 
   if AppIsRunning(ExtractFilePath(Uninstaller) + 'ttoverlay.exe') then begin
-    Result := 'TTOverlay is running. Close it, then click Back and Next to continue.';
+    Result := 'TTOverlay is running. Choose Exit from its tray menu, then click Back and Next to continue.';
     Exit;
   end;
 
@@ -141,6 +141,6 @@ begin
             'Choose No to keep them for a later install. Deleting can''t be undone.',
             mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
   if not DelTree(Data, True, True, True) then
-    MsgBox('Some files couldn''t be deleted. Close TTOverlay if it''s running, ' +
+    MsgBox('Some files couldn''t be deleted. Choose Exit from TTOverlay''s tray menu if it''s running, ' +
            'then delete this folder yourself:' + #13#10#13#10 + Data, mbError, MB_OK);
 end;

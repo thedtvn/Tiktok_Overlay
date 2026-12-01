@@ -7,6 +7,7 @@ mod native;
 mod overlay;
 mod recorder;
 mod storage;
+mod tray;
 mod ui;
 mod uninstall;
 mod writer;

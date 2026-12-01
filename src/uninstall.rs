@@ -40,7 +40,7 @@ fn ask_and_remove(folder: &Path) -> i32 {
             dialog::warn(
                 "Uninstall TTOverlay",
                 &format!(
-                    "Some files couldn't be deleted ({err}).\n\nClose TTOverlay if it's running, then delete this folder yourself:\n{}",
+                    "Some files couldn't be deleted ({err}).\n\nChoose Exit from TTOverlay's tray menu if it's running, then delete this folder yourself:\n{}",
                     folder.display()
                 ),
             );
@@ -110,7 +110,8 @@ mod tests {
 
     #[test]
     fn only_a_ttoverlay_folder_with_app_files_counts_as_data() {
-        let root = std::env::temp_dir().join(format!("ttoverlay-uninstall-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("ttoverlay-uninstall-{}", uuid::Uuid::new_v4()));
         let data = root.join("TTOverlay");
         let other = root.join("Other");
         std::fs::create_dir_all(data.join("sessions")).unwrap();
