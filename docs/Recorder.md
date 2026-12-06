@@ -136,7 +136,7 @@ Connection, validation, query, settings-save, and native configuration errors pr
 ## Reconnect and stop behavior
 
 - The app owns an unlimited reconnect loop, including failed initial room lookups.
-- Retry delay grows from 2 seconds to a maximum of 30 seconds; Stop remains available during lookup, receive, and retry waits.
+- Every retry waits a fixed 5 seconds (it never grows), including "host not online: status=1" while the streamer isn't live yet; Stop remains available during lookup, receive, and retry waits.
 - A network disconnect or exhausted single library attempt does **not** mean the live ended. It triggers another connection attempt.
 - A received `LiveEnded` convenience event is the explicit end condition. It stops the recording and saves `live_ended`.
 - Stop or application shutdown saves `stopped`.

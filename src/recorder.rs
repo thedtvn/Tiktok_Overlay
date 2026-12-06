@@ -633,7 +633,6 @@ async fn capture_loop(
     cancel: &mut watch::Receiver<u64>,
     state: &Arc<Mutex<Snapshot>>,
 ) -> Result<&'static str, String> {
-    let mut failures: u32 = 0;
     loop {
         update(state, |s| s.status = "Connecting…".into());
         // Own the retry policy here: the library performs one socket attempt.
@@ -672,7 +671,6 @@ async fn capture_loop(
                                 EventAction::Reconnect => break "Live connection closed; retrying until stopped or a confirmed live end".into(),
                                 EventAction::Continue => {}
                             }
-                            failures = 0;
                             let mut sample = None;
                             let mut ranking = None;
                             update(state, |s| {
@@ -696,8 +694,9 @@ async fn capture_loop(
             }
         };
         writer.lifecycle("reconnecting", &retry_detail)?;
-        failures = failures.saturating_add(1);
-        let delay = retry_delay(failures);
+        // Every failure (offline host such as "status=1", dropped socket, lookup error) waits
+        // the same time and tries again, until stopped or the live confirms it ended.
+        let delay = RETRY_DELAY;
         update(state, |s| {
             s.status = format!("Reconnecting in {}s…", delay.as_secs());
             s.error = Some(retry_detail);
@@ -711,9 +710,8 @@ async fn capture_loop(
     }
 }
 
-fn retry_delay(failures: u32) -> Duration {
-    Duration::from_secs((2_u64 << failures.saturating_sub(1).min(4)).min(30))
-}
+/// Fixed wait between reconnect attempts; it never grows.
+const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 fn base_record(
     kind: &'static str,
@@ -1061,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn only_explicit_end_stops_and_retries_are_capped() {
+    fn only_explicit_end_stops_and_retries_wait_a_fixed_time() {
         assert_eq!(
             action(&TikTokLiveEvent::LiveEnded(WebcastControlMessage::default())),
             EventAction::End
@@ -1074,8 +1072,7 @@ mod tests {
             action(&TikTokLiveEvent::Chat(WebcastChatMessage::default())),
             EventAction::Continue
         );
-        assert_eq!(retry_delay(1).as_secs(), 2);
-        assert_eq!(retry_delay(u32::MAX).as_secs(), 30);
+        assert_eq!(RETRY_DELAY.as_secs(), 5);
     }
 
     #[test]
